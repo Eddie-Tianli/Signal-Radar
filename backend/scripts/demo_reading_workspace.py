@@ -1,7 +1,7 @@
 """Task C offline HTTP demo / optional isolated UI server. No real AI or source calls."""
 import argparse,json,os,sys
 from pathlib import Path
-from uuid import uuid4
+from tempfile import mkdtemp
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 os.environ.update(EVENT_PROCESSING_ENABLED="true",SCHEDULER_ENABLED="false",NOTIFICATIONS_ENABLED="false",OLLAMA_TRACE_ENABLED="false")
 from alembic import command
@@ -50,7 +50,7 @@ class DemoNotification:
 
 
 def main(serve=False):
-    folder=Path("D:/pytest-temp")/uuid4().hex;folder.mkdir(parents=True)
+    folder=Path(mkdtemp(prefix="signalradar-reading-"))
     engine=create_engine("sqlite:///"+str(folder/"reading-demo.sqlite"),connect_args={"check_same_thread":False})
     @event.listens_for(engine,"connect")
     def foreign_keys(conn,_):conn.execute("PRAGMA foreign_keys=ON")
@@ -75,7 +75,14 @@ def main(serve=False):
         source.broken=False;provider.fail_compose=False
         focus=client.get("/api/feed?mode=focus").json();discovery=client.get("/api/feed?mode=discover").json()
         assert len(focus["cards"])==4 and len(discovery["cards"])==4
+        # Drop pooled SQLite connections, then verify the public read APIs still
+        # return the same persisted events through a newly opened connection.
         engine.dispose()
+        focus_reopened=client.get("/api/feed?mode=focus")
+        discovery_reopened=client.get("/api/feed?mode=discover")
+        focus_reopened.raise_for_status();discovery_reopened.raise_for_status()
+        assert {card["event_id"] for card in focus_reopened.json()["cards"]}=={card["event_id"] for card in focus["cards"]}
+        assert {card["event_id"] for card in discovery_reopened.json()["cards"]}=={card["event_id"] for card in discovery["cards"]}
         report={"success":True,"mode":"isolated SQLite / Fake AI / Fake source / Fake notification, HTTP endpoints",
             "outcomes":outcomes,"failed_scan":last,"focus_count":len(focus["cards"]),"discovery_count":len(discovery["cards"]),"notifications":len(notifier.calls),"database_reconnected":True}
         (folder/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
